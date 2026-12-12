@@ -12,6 +12,7 @@ Set time range → find the category → filter → spot the outlier → narrow 
 |---|---|---|---|
 | INV-001 | Unauthorized file sharing | Event 5145, `authorized:no`, external `dest_ip` | Solved |
 | INV-002 | Password reset abuse | 7 × Event 4724 on one account in 7 minutes, encoded value | Solved |
+| INV-003 | Suspicious encrypted file transfer | SFTP over SSH on port 2222, ~2.9 GB to an external IP | Solved |
 
 ---
 
@@ -168,3 +169,88 @@ misused to take over `a.varghese`.
 - The **histogram spike** is a quick way to spot a burst before reading any rows.
 - Encoded values must be **decoded before submitting**; Base64 often ends with `=` but not always.
 - Copy values from the JSON tab — a one-letter typo in a user name makes the answer wrong.
+
+---
+
+## INV-003 — Suspicious Encrypted File Transfer
+
+**Task:** the network team reported a large amount of encrypted outbound traffic outside working hours.
+Identify the sending host and user, the source and destination IP addresses, the protocol and port, the
+number of suspicious transfer sessions, and the verification value linked to the activity.
+
+### Key concept
+
+With encrypted traffic the **content is hidden** — the analyst can still see **who** sent it, **where** it
+went, **how** (protocol/port) and **how much** (bytes). Those four are enough to spot exfiltration.
+
+### Investigation steps
+
+1. **Time range:** Absolute, `Dec 1, 2026 00:00` → `Dec 12, 2026 23:30` (644 hits).
+2. **Map the question's words to fields:** "network" → `event_category`, "encrypted" → `encryption` /
+   `protocol`, "outbound" → `dest_ip`, "large" → `bytes_transferred`, "outside hours" → time.
+3. **Filter the category:**
+   ```
+   event_category:network
+   ```
+   **66 hits** — all Event 5156 (permitted network connection), so the event ID could not separate them.
+4. **Columns:** `encryption`, `dest_ip`, `bytes_transferred`. Reading down the table, five rows stood out
+   on every column at once: encryption `SSH` (all others TLS or none), a destination IP seen nowhere else,
+   and sizes of 330–910 **million** bytes against a normal 1–90 thousand.
+5. **Isolate them** (filter for the odd value) → **5 hits**, then added `hostname`, `username`, `src_ip`,
+   `protocol`, `port` and `message`.
+6. **Odd row:** the last session's message read "Transfer complete. Session closed." followed by the
+   verification value; its severity was `critical` (the other four `high`).
+
+### Findings
+
+| Item | Value |
+|---|---|
+| Host / user | `DEV-LT-11` / `j.joseph` |
+| Source → destination | `192.168.20.81` → `203.0.113.77` (**external**) |
+| Protocol / port | **SFTP** (encrypted with SSH) on port **2222** — SSH normally uses 22 |
+| Sessions | 5 (Event 5156, `event_type:file_transfer`, all `allowed`) |
+| Volume | ≈ 2.94 GB in total (333 MB – 912 MB per session) |
+| Verification value | `CTF{REDACTED}` |
+
+### Timeline (Dec 9, 2026)
+
+| Time (IST) | Time (UTC) | Bytes |
+|---|---|---|
+| 06:35:00 | 01:05:00 | 556,584,094 |
+| 06:38:00 | 01:08:00 | 577,927,808 |
+| 06:41:00 | 01:11:00 | 560,992,748 |
+| 06:44:00 | 01:14:00 | 333,563,821 |
+| 06:48:00 | 01:18:00 | 912,345,678 — "Transfer complete", severity critical |
+
+### Decoy — and the mistake I made
+
+The same host and user also made a **legitimate** transfer: a `git push to github.com`
+(`140.82.112.3`, HTTPS on 443, TLS 1.3, 48 KB). On my first attempt I took the destination IP and
+protocol/port from this row while my session count and flag came from the SFTP rows — an inconsistent
+answer. Fixed by reading **every** value from the same five suspicious events.
+
+| | Suspicious sessions | Decoy |
+|---|---|---|
+| Protocol / port | SFTP / 2222 (non-standard) | HTTPS / 443 (standard) |
+| Destination | Unknown external IP | Well-known code-hosting service |
+| Size | ~2.9 GB | 48 KB |
+
+### Analysis
+
+Nearly 3 GB left a developer laptop for an unknown external server in 13 minutes before office hours,
+over an encrypted protocol on a **non-standard port** — chosen to blend past rules that watch port 22.
+This is data exfiltration.
+
+- **MITRE ATT&CK:** T1048.002 (Exfiltration Over Asymmetric Encrypted Non-C2 Protocol), T1571 (Non-Standard Port)
+- **Response:** block `203.0.113.77` at the firewall, isolate `DEV-LT-11`, interview/suspend `j.joseph`
+  pending review, check what data was on the laptop, and alert on outbound SSH/SFTP to non-approved
+  hosts or on any non-standard port.
+
+### Lessons
+
+- **Once the suspicious events are identified, every answer comes from those same events** — not from
+  another row that only shares the host or user.
+- When every event in a category has the same event ID, separate them with **other fields**
+  (encryption, destination, size, port).
+- Huge `bytes_transferred` values stand out immediately — compare against the normal range.
+- Know standard ports (22 SSH, 80 HTTP, 443 HTTPS, 53 DNS) so a non-standard one is obvious.
