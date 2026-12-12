@@ -11,6 +11,7 @@ Set time range → find the category → filter → spot the outlier → narrow 
 | # | Scenario | Key evidence | Result |
 |---|---|---|---|
 | INV-001 | Unauthorized file sharing | Event 5145, `authorized:no`, external `dest_ip` | Solved |
+| INV-002 | Password reset abuse | 7 × Event 4724 on one account in 7 minutes, encoded value | Solved |
 
 ---
 
@@ -86,3 +87,84 @@ company network** — an insider data leak / exfiltration pattern.
 - The **destination IP differs** between the copy events (internal file server) and the leak event
   (external host). Read which event the question is about before copying a value.
 - Always confirm the **hits count** after each filter.
+
+---
+
+## INV-002 — Password Reset Abuse
+
+**Task:** an alert reported that one employee's password was reset repeatedly by another account within a
+short period. Identify the targeted user, the host, the account that performed the resets, the number of
+resets, and the verification value linked to the activity.
+
+### Key concept
+
+| Event ID | Meaning | Normal? |
+|---|---|---|
+| 4723 | A user **changed their own** password | Routine |
+| 4724 | An account **reset another user's** password | Routine once; suspicious when repeated on one account |
+
+### Investigation steps
+
+1. **Time range:** Absolute, `Dec 1, 2026 00:00` → `Dec 12, 2026 23:30` (644 hits).
+2. **Find the category:** top values of `event_category` → `account_management` (19 events).
+3. **Separate the two event types:** top values of `event_id` showed both 4723 and 4724.
+   Filtering on resets only:
+   ```
+   event_category:account_management and event_id:4724
+   ```
+   **7 hits.** The histogram showed all of them in a single spike on Dec 7.
+4. **Columns:** added `username`, `hostname`, `changed_by`, `severity` and `message` to compare the
+   7 rows side by side — same user, same host, same performing account every time.
+5. **Spot the odd row:** six messages were identical; the **last** one had extra text,
+   `ref=` followed by a scrambled string, and its severity was raised from `high` to `critical`.
+6. **Decode:** the string used only letters and digits, so I treated it as **Base64** and decoded it
+   locally in PowerShell:
+   ```powershell
+   [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("<encoded value>"))
+   ```
+   The result was the verification value.
+
+### Findings
+
+| Item | Value |
+|---|---|
+| Targeted user | `a.varghese` |
+| Hostname | `HR-WS-02` |
+| Performed by | `helpdesk` |
+| Number of resets | 7 (Event 4724, all `success`) |
+| Source → destination | `192.168.20.66` → `192.168.20.5` (both internal) |
+| Verification value | `CTF{REDACTED}` (stored Base64-encoded in the message) |
+
+### Timeline (Dec 7, 2026)
+
+| Time (IST) | Time (UTC) | Event |
+|---|---|---|
+| 08:42:00 | 03:12:00 | First reset of `a.varghese` by `helpdesk` (severity high) |
+| 08:43:15 – 08:48:15 | 03:13:15 – 03:18:15 | Five more resets, exactly **75 seconds** apart |
+| 08:49:30 | 03:19:30 | Seventh reset, severity **critical**, encoded reference in the message |
+
+### Decoy avoided
+
+`a.varghese` also has one **Event 4723** on Dec 3 — the user changing their own password. It matches the
+user name but not the condition "reset **by another account**", so it was excluded. Counting it would have
+given 8 instead of 7.
+
+### Analysis
+
+A help-desk account is allowed to reset passwords, so a single 4724 is normal. Here, seven resets hit one
+HR user in seven minutes, **before office hours**, at a perfectly regular 75-second interval — which points
+to a **script**, not a person working a ticket. Either the `helpdesk` account is compromised or it is being
+misused to take over `a.varghese`.
+
+- **MITRE ATT&CK:** T1098 (Account Manipulation), T1078 (Valid Accounts — abuse of the help-desk account)
+- **Response:** disable `a.varghese` and reset its password through a verified channel, disable and
+  investigate `helpdesk` (where did it log in from?), review `HR-WS-02`, and alert on more than 3 × 4724
+  for one account within 10 minutes.
+
+### Lessons
+
+- **The event ID says what happened** — logs never say "reset" in plain words; 4724 vs 4723 does.
+- `action:success` is not always good: for resets, success means the takeover **worked**.
+- The **histogram spike** is a quick way to spot a burst before reading any rows.
+- Encoded values must be **decoded before submitting**; Base64 often ends with `=` but not always.
+- Copy values from the JSON tab — a one-letter typo in a user name makes the answer wrong.

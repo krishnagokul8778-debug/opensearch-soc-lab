@@ -28,7 +28,7 @@ Log data (NDJSON) ──POST /_bulk──► OpenSearch :9200 (stores + searches
 | ID | Scenario | Category | Key evidence | Status |
 |---|---|---|---|---|
 | INV-001 | Unauthorized file sharing (insider data leak) | File access | Event 5145, `authorized:no`, external destination IP | ✅ Solved |
-| INV-002 | Password reset abuse | Account management | Event 4724 burst on one account | In progress |
+| INV-002 | Password reset abuse | Account management | 7 × Event 4724 on one account in 7 minutes | ✅ Solved |
 | INV-003 | Suspicious encrypted file transfer | Network | SFTP on a non-standard port | Planned |
 | INV-004 | Malicious process execution | Process | Look-alike system binary, Event 4688 | Planned |
 | INV-005 | Phishing email | Email | Look-alike sender domain | Planned |
