@@ -14,6 +14,7 @@ Set time range → find the category → filter → spot the outlier → narrow 
 | INV-002 | Password reset abuse | 7 × Event 4724 on one account in 7 minutes, encoded value | Solved |
 | INV-003 | Suspicious encrypted file transfer | SFTP over SSH on port 2222, ~2.9 GB to an external IP | Solved |
 | INV-004 | Malicious process execution | Look-alike `svch0st.exe` launched by Word, C2 on port 4444 | Solved |
+| INV-005 | Phishing email | Look-alike sender domain, delivered, user clicked the link | Solved |
 
 ---
 
@@ -345,3 +346,85 @@ Each answer must come from the row the question is about, and must **look like**
 - **Path** and **parent** expose masquerading even when the name looks right.
 - Use `parent_process:<malware>` to find what the malware did next.
 - Submit **values only** — no field names, quotes or commas.
+
+---
+
+## INV-005 — Phishing Email (Credential Harvesting)
+
+**Task:** an employee reported a suspicious "verify your password" email. Determine whether a phishing
+email reached a user's inbox and whether the user acted on it: sender, recipient and host, subject,
+sending server IP, malicious link, delivery status and user interaction, and the verification value.
+
+### Key concepts
+
+- **Email gateway logs have no Windows event ID** — they are a different log source. Investigate them
+  through their own fields: `sender`, `recipient`, `subject`, `verdict`, `action`, `url`.
+- For email, `src_ip` is the **sending** mail server (outside); `dest_ip` is the company's own gateway,
+  identical on every message.
+- Malicious links are logged **defanged** (`hxxp://`, `[.]`) so they cannot be clicked by accident.
+
+### Investigation steps
+
+1. **Time range:** Absolute, `Dec 1, 2026 00:00` → `Dec 12, 2026 23:30`.
+2. **Filter the category:**
+   ```
+   event_category:email
+   ```
+   **72 hits**, almost all routine internal mail (HR, IT, GitHub, newsletters).
+3. **Rare value:** top values of `verdict` → `clean` for nearly all, `phishing` for very few:
+   ```
+   event_category:email and verdict:phishing
+   ```
+   **2 hits.**
+4. **Decoy rule:** added `action` — one was `blocked` (quarantined), one `delivered`. The task asks for
+   the email that **reached the inbox**, so only the delivered one counts.
+5. **Columns:** `sender`, `recipient`, `hostname`, `subject`, `src_ip`, `url`, `message`, then copied
+   each value from the JSON tab.
+
+### Findings
+
+| Item | Value |
+|---|---|
+| Sender | `it-support@micr0soft-helpdesk.com` (zero instead of o) |
+| Recipient / host | `s.thomas@corp.local` / `SALES-WS-03` |
+| Subject | `URGENT: Your password expires today - verify now` |
+| Sending server IP | `91.240.118.172` (external) |
+| Malicious link | `hxxp://micr0soft-helpdesk[.]com/login` |
+| Delivery / interaction | `delivered` — the message log records that the **user clicked the link** |
+| Verification value | `CTF{REDACTED}` |
+
+### Timeline (Dec 3, 2026)
+
+| Time (IST) | Time (UTC) | Event |
+|---|---|---|
+| 11:18:00 | 05:48:00 | Phishing email delivered to `s.thomas`; user clicks the login link (severity critical) |
+| 13:18:00 | 07:48:00 | Second phishing email (`billing@paypa1-secure.net` → `m.pillai`) **blocked** by the gateway |
+
+### Decoy avoided — and a false start
+
+The second phishing email also looks malicious (look-alike `paypa1` domain), but the gateway **blocked**
+it, so it never reached the user — it does not match "reached a user's inbox".
+
+On my first attempt I answered from a routine internal email (`it@corp.local`, "Weekly update"), took
+the company's own gateway IP as the "sending server", and copied Discover's *View single document*
+link instead of the `url` field. Starting again from the rare `verdict` value fixed all of it.
+
+### Analysis
+
+A credential-harvesting email impersonating Microsoft IT support used urgency ("expires today") to push
+the user to a fake login page on a look-alike domain. The gateway let it through and the user clicked,
+so the user's password should be treated as **compromised**.
+
+- **MITRE ATT&CK:** T1566.002 (Phishing: Spearphishing Link), T1204.001 (User Execution: Malicious Link),
+  T1656 (Impersonation)
+- **Response:** reset `s.thomas`'s password and revoke sessions, check sign-in logs for that account after
+  11:18 IST, block `micr0soft-helpdesk.com` and `91.240.118.172`, purge the email from all mailboxes, check
+  `SALES-WS-03` for downloads, and tune the gateway rule that allowed it.
+
+### Lessons
+
+- No event ID for non-Windows sources — go straight to the category and its own fields.
+- `verdict` / `action` together separate **delivered** threats from **blocked** ones.
+- `src_ip` vs `dest_ip` means different things per log source — think about which side is which.
+- A question with "**and**" has two parts; answer both.
+- Discover's own links (`localhost:5601/...`) are never evidence values.
