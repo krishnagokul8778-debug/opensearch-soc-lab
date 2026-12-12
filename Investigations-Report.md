@@ -13,6 +13,7 @@ Set time range → find the category → filter → spot the outlier → narrow 
 | INV-001 | Unauthorized file sharing | Event 5145, `authorized:no`, external `dest_ip` | Solved |
 | INV-002 | Password reset abuse | 7 × Event 4724 on one account in 7 minutes, encoded value | Solved |
 | INV-003 | Suspicious encrypted file transfer | SFTP over SSH on port 2222, ~2.9 GB to an external IP | Solved |
+| INV-004 | Malicious process execution | Look-alike `svch0st.exe` launched by Word, C2 on port 4444 | Solved |
 
 ---
 
@@ -254,3 +255,93 @@ This is data exfiltration.
   (encryption, destination, size, port).
 - Huge `bytes_transferred` values stand out immediately — compare against the normal range.
 - Know standard ports (22 SSH, 80 HTTP, 443 HTTPS, 53 DNS) so a non-standard one is obvious.
+
+---
+
+## INV-004 — Malicious Process Execution (Masquerading)
+
+**Task:** the endpoint team suspected that a malicious program, disguised as a normal Windows system
+process, ran on a workstation. Identify the process, host and IP, user, parent process, file path, the
+remote address it contacted, the commands run after it started, and the verification value.
+
+### Key concepts
+
+- **Event ID 4688** — a new process was created.
+- **Parent process** — the program that started another one. Office applications (Word, Excel, Outlook)
+  should not normally launch other programs; when they do, a malicious document is the usual cause.
+
+### Investigation steps
+
+1. **Time range:** Absolute, `Dec 1, 2026 00:00` → `Dec 12, 2026 23:30`.
+2. **Filter process creation:**
+   ```
+   event_id:4688
+   ```
+   **92 hits** — `chrome.exe`, `explorer.exe`, `outlook.exe` and many `svchost.exe`.
+3. **Remove the known-good names** so rare values can surface (top values only show the top 5):
+   ```
+   event_id:4688 and not process_name:(chrome.exe or explorer.exe or outlook.exe or svchost.exe)
+   ```
+   **2 hits:** `svch0st.exe` and `cmd.exe`. The real spelling of `svchost.exe` was excluded, so the
+   look-alike (zero instead of the letter o) stayed in the results.
+4. **Columns:** `process_name`, `parent_process`, `process_path`, `command_line`, `hostname`, `src_ip`,
+   `username`, `message`.
+5. **Pivot to child processes** — what did the malware launch?
+   ```
+   event_id:4688 and parent_process:svch0st.exe
+   ```
+   **1 hit:** `cmd.exe` running discovery commands.
+
+### Findings
+
+| Item | Value |
+|---|---|
+| Malicious process | `svch0st.exe` (zero, not the letter o) |
+| Host / IP | `ACC-WS-07` / `192.168.20.57` |
+| User | `r.nair` |
+| Parent process | `WINWORD.EXE` |
+| File path | `C:\Users\Public\svch0st.exe` (real svchost lives in `C:\Windows\System32\`) |
+| Remote address | `45.155.205.233:4444` (from the command line `svch0st.exe -connect …`) |
+| Commands run after | `cmd.exe /c whoami && net user` |
+| Verification value | `CTF{REDACTED}` |
+
+### Attack chain (Dec 5, 2026)
+
+```
+16:52:00 IST  WINWORD.EXE (malicious document)
+                 └─ svch0st.exe  -connect 45.155.205.233:4444      severity critical
+16:52:40 IST        └─ cmd.exe /c whoami && net user                severity high
+```
+
+### Analysis
+
+A Word document launched a program named to look like `svchost.exe`, running from a public, user-writable
+folder. It immediately reached out to an external address on **port 4444** — the default listener port of
+Metasploit/Meterpreter — and 40 seconds later spawned a command shell that checked the current user and
+listed local accounts. This is a phishing payload establishing command-and-control, followed by discovery.
+
+- **MITRE ATT&CK:** T1204.002 (User Execution: Malicious File), T1036.005 (Masquerading: Match Legitimate
+  Name or Location), T1071 / T1571 (C2 over a non-standard port), T1059.003 (Windows Command Shell),
+  T1033 (System Owner/User Discovery), T1087.001 (Local Account Discovery)
+- **Response:** isolate `ACC-WS-07`, block `45.155.205.233`, kill and quarantine `svch0st.exe`, find and
+  remove the Word document (and check who else received it), reset `r.nair`'s credentials, and alert on
+  Office applications spawning child processes.
+
+### Mistakes I corrected
+
+- I first took the **file path** from the `cmd.exe` row (`C:\Windows\System32\cmd.exe`) instead of the
+  malware's row.
+- I first gave the malware's own start command as "commands run after it started"; the answer was the
+  **child** process's command line.
+- I then pasted the remote address and the commands into each other's answer boxes.
+
+Each answer must come from the row the question is about, and must **look like** what is asked
+(an IP and port, a path, a command).
+
+### Lessons
+
+- Exclude known-good values with `not (... or ...)` — rare values do not appear in top values.
+- Read look-alike names **character by character**: `svchost` vs `svch0st`.
+- **Path** and **parent** expose masquerading even when the name looks right.
+- Use `parent_process:<malware>` to find what the malware did next.
+- Submit **values only** — no field names, quotes or commas.
